@@ -1,0 +1,222 @@
+---
+title: "03_linear_regression_model"
+author: "Wint, Serra, Lyes, Aung"
+date: "2026-05-20"
+output:
+  html_document:
+    df_print: paged
+  pdf_document: default
+---
+
+# Linear Regression Model
+
+## Introduction
+
+The purpose of this section is to investigate which factors are associated with Netflix title performance. Based on the exploratory data analysis, we observed differences between movies and shows, differences in global availability, and possible effects of release timing. To examine these relationships more formally, we estimate a linear regression model.
+
+### Research Question
+
+**Which characteristics are associated with higher viewing hours for Netflix titles?**
+
+---
+
+## Loading the Data
+
+```{r setup, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(broom)
+library(car)   # for vif() - run install.packages("car") once if not installed
+
+netflix_clean <- read_csv(
+  "data/netflix_clean.csv",
+  show_col_types = FALSE
+)
+```
+
+---
+
+## Creating Variables for Modelling
+
+The EDA section created several variables that are needed for modelling. Because this file runs independently, they are recreated here. We also set factor levels explicitly so the reference (baseline) category for every predictor is unambiguous rather than relying on alphabetical defaults.
+
+```{r create-variables}
+netflix_clean <- netflix_clean %>%
+  mutate(
+    log_hours_viewed = log1p(hours_viewed),
+    release_recency = case_when(
+      is.na(release_year) ~ "Unknown",
+      release_year >= 2020 ~ "Recent (2020+)",
+      TRUE ~ "Older (before 2020)"
+    ),
+    release_recency = factor(
+      release_recency,
+      levels = c("Older (before 2020)", "Recent (2020+)", "Unknown")
+    ),
+    content_type = factor(content_type, levels = c("Movie", "Show")),
+    available_globally = factor(available_globally, levels = c("No", "Yes")),
+    report_half = factor(report_half, levels = c("First half", "Second half"))
+  )
+```
+
+Baselines: `Movie`, `No` (regional only), `Older (before 2020)`, and `First half`. Every coefficient below is read relative to these.
+
+---
+
+## Checking for Redundant Predictors Before Fitting
+
+The EDA noted that `release_recency`'s `"Unknown"` level and `missing_release_date` might be capturing the same information, since `release_recency` is itself derived from `release_year`, which is only missing when `release_date` is missing. We check this directly before deciding what to include in the model:
+
+```{r check-collinearity}
+table(netflix_clean$missing_release_date, netflix_clean$release_recency)
+```
+
+The cross-tab confirms it: every row with `missing_release_date == TRUE` falls under `release_recency == "Unknown"`, and there isn't a single row where the two disagree. The two variables are **perfectly collinear** — two different labels for the same 43,405 titles. Including both in the regression makes the design matrix less than full rank, and R silently drops one of them (returning `NA` for its coefficient, as happened in our first attempt at this model). We therefore exclude `missing_release_date` from the formula and let `release_recency`'s `"Unknown"` level carry that information instead.
+
+---
+
+## Model Specification
+
+The dependent variable is:
+
+* `log_hours_viewed`
+
+The independent variables are:
+
+* `content_type`
+* `available_globally`
+* `release_recency` (this absorbs the missing-release-date information via its `"Unknown"` level)
+* `report_half`
+
+A logarithmic transformation is used because the distribution of viewing hours is highly right-skewed.
+
+---
+
+## Fitting the Linear Regression Model
+
+```{r linear-model}
+model_linear <- lm(
+  log_hours_viewed ~
+    content_type +
+    available_globally +
+    release_recency +
+    report_half,
+  data = netflix_clean
+)
+
+summary(model_linear)
+```
+
+No more `NA` row — every coefficient is now estimable.
+
+---
+
+## Checking Multicollinearity (VIF)
+
+Beyond the diagnostic plots, we formally check that no remaining predictor is redundant with another using the variance inflation factor. Values close to 1 indicate no problematic multicollinearity; values above 5 would be a concern.
+
+```{r vif-check}
+vif(model_linear)
+```
+
+---
+
+## Coefficient Estimates
+
+```{r coefficients}
+knitr::kable(tidy(model_linear), digits = 4)
+```
+
+Because the outcome is `log1p(hours_viewed)`, raw coefficients are easier to talk about once converted into a percent-change scale:
+
+```{r coef-interpretation}
+tidy(model_linear) %>%
+  mutate(pct_change_in_hours = (exp(estimate) - 1) * 100) %>%
+  knitr::kable(digits = 4)
+```
+
+### Interpretation
+
+* **Content type**: shows accumulate roughly 276% more hours viewed than movies, holding availability, recency, and reporting period fixed — by far the strongest predictor, consistent with EDA Chart 3 and Chart 6.
+* **Global availability**: titles available worldwide get about 73% more hours than regionally available titles.
+* **Release recency**: titles released in 2020 or later get about 83% more hours than titles from before 2020.
+* **Unknown release date**: titles with no recorded release date show about 33% more hours than pre-2020 titles — but this group is a catch-all bucket rather than a clean recency category, so we interpret it cautiously rather than as a genuine "recency effect."
+* **Report half**: not statistically significant (p ≈ 0.21) — which half of the year a report covers doesn't meaningfully shift viewing hours once the other factors are accounted for.
+
+All p-values below 0.05 are considered statistically significant; report half is the only exception.
+
+---
+
+## Goodness of Fit
+
+```{r model-fit}
+knitr::kable(glance(model_linear), digits = 4)
+```
+
+R² is 0.202 — dropping the aliased predictor doesn't change model fit at all (aliased terms carry zero unique information), so this matches the original output exactly. The model explains about 20% of the variation in log hours viewed; the remaining ~80% likely reflects factors not in this dataset (genre, marketing spend, cast, word-of-mouth, etc.). Adjusted R² is identical to R² since we have a very large sample relative to the number of predictors.
+
+---
+
+## Diagnostic Plots
+
+```{r diagnostics, fig.width=8, fig.height=8}
+par(mfrow = c(2,2))
+plot(model_linear)
+```
+
+### Diagnostic Interpretation
+
+* **Residuals vs Fitted / Scale-Location**: the vertical "striping" is expected here, not a red flag — since every predictor is categorical, fitted values only take a small number of discrete combinations (2 × 2 × 3 × 2 = 24 possible fitted values), so residuals naturally cluster into vertical bands at each one.
+* **Q-Q plot**: residuals follow the diagonal reasonably well through the middle but bend upward in the right tail, meaning a handful of titles get far more hours than the model predicts even after the log transform — the blockbuster effect isn't fully captured by these categorical predictors alone.
+* **Residuals vs Leverage**: a few points are flagged for high leverage/Cook's distance. We can name them directly:
+
+```{r influential-points}
+model_diag <- augment(model_linear, data = netflix_clean)
+
+model_diag %>%
+  arrange(desc(.cooksd)) %>%
+  select(title, content_type, hours_viewed, log_hours_viewed, .fitted, .resid, .hat, .cooksd) %>%
+  slice_head(n = 10) %>%
+  knitr::kable(digits = 3)
+```
+
+---
+
+## Out-of-Sample Prediction Check
+
+R² measures how well the model fits the data it was trained on, but the project asks us to compare models partly on prediction quality — so we hold out 20% of titles the model never sees during fitting, and check how well it predicts those instead.
+
+```{r train-test-split}
+set.seed(42)
+
+n <- nrow(netflix_clean)
+train_idx <- sample(seq_len(n), size = floor(0.8 * n))
+
+train_data <- netflix_clean[train_idx, ]
+test_data  <- netflix_clean[-train_idx, ]
+
+model_train <- lm(
+  log_hours_viewed ~ content_type + available_globally + release_recency + report_half,
+  data = train_data
+)
+
+test_predictions <- predict(model_train, newdata = test_data)
+
+rmse_log <- sqrt(mean((test_data$log_hours_viewed - test_predictions)^2))
+
+sst <- sum((test_data$log_hours_viewed - mean(test_data$log_hours_viewed))^2)
+sse <- sum((test_data$log_hours_viewed - test_predictions)^2)
+r2_out_of_sample <- 1 - sse / sst
+
+rmse_log
+r2_out_of_sample
+```
+
+Keep `rmse_log` and `r2_out_of_sample` handy — they're the numbers to put side-by-side with the second model's out-of-sample performance in your final comparison section.
+
+---
+
+## Conclusions
+
+A linear regression model was used to investigate factors associated with Netflix viewing hours, using content type, global availability, release recency, and reporting period as predictors. An initial version of the model also included a missing-release-date flag, but we found it was perfectly collinear with `release_recency`'s `"Unknown"` category and removed it; this had no effect on the model's fit, only on whether R could estimate every coefficient cleanly.
+
+Content type is by far the strongest predictor — shows draw dramatically more viewing hours than movies, consistent with the EDA. Global availability and recent release date both increase viewing hours meaningfully, while reporting half has no significant effect. The model explains a modest 20% of variance in log hours viewed, and diagnostics show that influence is concentrated in a small number of breakout titles, suggesting that unmeasured factors (genre, cast, marketing) likely matter as much or more than the characteristics captured here. The out-of-sample RMSE and R² above give an honest baseline for comparing this model's predictive value against the second model.

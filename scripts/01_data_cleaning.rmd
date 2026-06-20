@@ -1,0 +1,203 @@
+---
+title: "01_data_cleaning"
+author: "Wint,Serra,Lyes,Aung"
+date: "2026-04-30"
+output:
+  html_document:
+    df_print: paged
+  pdf_document: default
+---
+
+## Data Cleaning and Preparation
+
+In this section, we load the Netflix viewing dataset, examine its structure, check variable types and missing values, clean possible inconsistencies, and transform the data into a suitable format for further analysis.
+
+```{r setup, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(janitor)
+library(lubridate)
+```
+
+### 1. Loading the Data
+
+The dataset contain two separate files: one for movies and one for shows. We read directly from GitHub and assign to an object with TidierFiles.
+
+```{r}
+movies <- read_csv(
+  "https://raw.githubusercontent.com/rfordatascience/tidytuesday/main/data/2025/2025-07-29/movies.csv",
+  show_col_types = FALSE
+)
+
+shows <- read_csv(
+  "https://raw.githubusercontent.com/rfordatascience/tidytuesday/main/data/2025/2025-07-29/shows.csv",
+  show_col_types = FALSE
+)
+```
+
+### 2. Examining the Original Data
+
+Before cleaning, we inspect the structure of both datasets. This helps us understand the number of rows, columns, variable names, and data types.
+
+```{r}
+glimpse(movies)
+glimpse(shows)
+
+summary(movies)
+summary(shows)
+```
+
+Both datasets have the same main variables. Since the structure is the same, the two datasets can be combined after adding a column that identifies whether the row is a movie or a show.
+
+### 3. Checking Missing Values
+
+We check missing values in each column to understand whether any variables require special handling.
+
+```{r}
+colSums(is.na(movies))
+colSums(is.na(shows))
+```
+
+### 4. Adding Content Type
+
+Before combining the datasets, we add a new variable called content_type which will allow us to distinguish movies from shows after merging the data.
+
+```{r}
+movies <- movies %>%
+  mutate(content_type = "Movie")
+
+shows <- shows %>%
+  mutate(content_type = "Show")
+```
+
+### 5.Checking Duplicates Before Cleaning
+
+We combine the raw datasets temporarily to check the number of rows and duplicated observations before cleaning. This step helps us to check whether the dataset contains repeated rows. Removing duplicates is important as repeated observations could distort the results of charts and models.
+
+```{r}
+combined_raw <- bind_rows(movies, shows)
+
+n_before_cleaning <- nrow(combined_raw)
+
+duplicate_count_before <- combined_raw %>%
+  duplicated() %>%
+  sum()
+
+n_before_cleaning
+duplicate_count_before
+```
+
+### 6. Cleaning and Transforming the Data
+
+In this step, we clean column names, remove duplicated rows, convert variables into suitable formats, create useful date-based variables, and prepare performance categories.
+
+Rows with missing title, hours_viewed, or views were removed because these variables are essential for the project. Missing release dates were kept but marked using the variable missing_release_date.
+
+```{r}
+netflix_clean <- combined_raw %>%
+  clean_names() %>%
+  distinct() %>%
+  mutate(
+    release_date = as.Date(release_date),
+    hours_viewed = as.numeric(hours_viewed),
+    views = as.numeric(views),
+    available_globally = as.factor(available_globally),
+    content_type = as.factor(content_type),
+    report = as.character(report),
+
+    runtime_minutes = case_when(
+  is.na(runtime) ~ NA_real_,
+  TRUE ~ coalesce(as.numeric(str_extract(runtime, "\\d+(?=H)")), 0) * 60 +
+    coalesce(as.numeric(str_extract(runtime, "\\d+(?=M)")), 0)
+),
+
+    release_year = year(release_date),
+    release_month = month(release_date),
+    release_month_name = month(release_date, label = TRUE),
+    release_quarter = quarter(release_date),
+    release_decade = floor(release_year / 10) * 10,
+
+    report_year = str_extract(report, "2023|2024|2025"),
+
+    report_half = case_when(
+      str_detect(report, "Jan-Jun") ~ "First half",
+      str_detect(report, "Jul-Dec") ~ "Second half",
+      TRUE ~ "Unknown"
+    ),
+
+    hours_category = case_when(
+      hours_viewed < 1000000 ~ "Low",
+      hours_viewed < 10000000 ~ "Medium",
+      TRUE ~ "High"
+    ),
+
+    views_category = case_when(
+      views < 100000 ~ "Low",
+      views < 1000000 ~ "Medium",
+      TRUE ~ "High"
+    ),
+
+    missing_release_date = is.na(release_date)
+  ) %>%
+  filter(
+    !is.na(title),
+    !is.na(hours_viewed),
+    !is.na(views)
+  )
+```
+
+### 7. Checking the Cleaned Data
+
+After cleaning, we examine the final structure of the dataset. The cleaned dataset now contains both movies and shows in one table. It also includes new variables that are useful for later exploratory analysis and modeling.
+
+```{r}
+glimpse(netflix_clean)
+summary(netflix_clean)
+```
+
+### 8. Checking Missing Values After Cleaning
+
+Some missing values may remain in release-date-related variables such as release_year, release_month, and release_quarter. This is expected because some titles have no recorded release date. Instead of deleting those rows, we keep them and use the missing_release_date variable to identify them.
+
+```{r}
+colSums(is.na(netflix_clean))
+```
+
+### 9. Checking Duplicates After Cleaning
+
+```{r}
+n_after_cleaning <- nrow(netflix_clean)
+
+duplicate_count_after <- netflix_clean %>%
+  duplicated() %>%
+  sum()
+
+n_after_cleaning
+duplicate_count_after
+```
+
+### 10. Checking Invalid or Suspicious Values
+
+We also check for impossible values, such as negative viewing hours, negative views, missing titles or non-positive runtime.
+
+```{r}
+netflix_clean %>% filter(hours_viewed < 0)
+
+netflix_clean %>% filter(views < 0)
+
+netflix_clean %>% filter(runtime_minutes <= 0)
+
+netflix_clean %>% filter(is.na(title) | title == "")
+```
+
+### 11. Saving the Cleaned Dataset
+
+Finally, we save the cleaned dataset so it can be reused in later sections of the project.
+
+```{r save-cleaned-data}
+dir.create("data", showWarnings = FALSE)
+write_csv(netflix_clean, "data/netflix_clean.csv")
+```
+
+## Summary of Data Cleaning
+
+In this part, we loaded the movies and shows datasets, inspected their structure, checked missing values, and combined them into one dataset. We added a content_type variable to distinguish movies and shows. Thenwhe we removed duplicated rows, converted important variables into suitable formats, and created new variables. Missing release dates were not removed because they may still belong to useful observations, but they were marked using a new indicator variable. The final cleaned dataset is ready for exploratory data analysis and modeling.

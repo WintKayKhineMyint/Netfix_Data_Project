@@ -1,0 +1,428 @@
+---
+title: "Logistic Regression Model"
+author: "Wint, Serra, Lyes, Aung"
+date: "2026-06-10"
+output:
+  html_document:
+    df_print: paged
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## Introduction 
+
+In the previous stages of this project, the Netflix engagement dataset was cleaned, transformed, and explored using descriptive statistics and visualizations. The exploratory data analysis revealed several patterns that may influence title popularity, including differences between movies and shows, the impact of global availability, and variations in viewership across reporting periods.
+
+While descriptive analysis helps identify trends, it does not allow us to estimate the combined effect of multiple variables on popularity. Therefore, a predictive model is required to investigate which characteristics are associated with higher levels of viewership.
+
+This section applies logistic regression to model the probability that a Netflix title is classified as popular. Logistic regression is a widely used statistical method for binary classification problems because it estimates the relationship between a categorical outcome and a set of explanatory variables.
+
+To create a binary target variable, titles were classified as either popular or non-popular based on whether their number of views was above or below the median number of views in the dataset. The model then evaluates whether variables such as global availability, content type, release year, and reporting period can help predict title popularity.
+
+---
+
+## Load Libraries and Data
+
+```{r}
+library(tidymodels)
+library(tidyverse)
+```
+
+
+```{r}
+netflix_clean <- read.csv(file.path("data", "netflix_clean.csv"))
+```
+
+---
+
+## Inspect the Cleaned Dataset
+
+Before building the logistic regression model, the cleaned dataset is inspected to verify that all variables required for the analysis are available and properly formatted. Examining the structure of the dataset helps identify variable types, detect potential data issues, and ensure that categorical and numerical variables are suitable for modeling.
+
+The dataset contains information about Netflix titles, including their content type, release year, reporting period, global availability status, and total number of views. These variables will be used to construct the predictive model.
+
+```{r}
+glimpse(netflix_clean)
+```
+
+---
+
+## Creating the Target Variable
+
+Logistic regression requires a binary dependent variable. Since the original dataset contains the number of views as a continuous numerical variable, a new binary variable called `popular` was created.
+
+A title is classified as popular when its number of views is greater than the median number of views observed in the dataset. Titles with views equal to or below the median are classified as non-popular.
+
+The median was selected as the threshold because viewership data is highly skewed. A small number of titles attract exceptionally large audiences, while many titles receive relatively low numbers of views. Unlike the mean, the median is less affected by extreme values and therefore provides a more balanced separation between high-performing and lower-performing titles.
+
+This transformation converts the problem into a binary classification task that is suitable for logistic regression.
+
+```{r}
+netflix_model <- netflix_clean %>%
+  mutate(
+    popular = ifelse(
+      views > median(views, na.rm = TRUE),
+      "Yes",
+      "No" ),
+    popular = factor(popular, levels = c("Yes", "No")),
+    available_globally = factor(available_globally),
+    content_type = factor(content_type),
+    report_half = factor(report_half) )
+```
+
+---
+
+## Checking the Target Variable
+
+```{r}
+netflix_model %>%
+  count(popular)
+netflix_model %>%
+  count(popular) %>%
+  mutate(percentage = n / sum(n) * 100)
+```
+
+Because the target was created using the median, the two classes should be relatively balanced. This is useful for logistic regression because the model has enough examples of both popular and non-popular titles.
+
+---
+
+## Selecting Variables for the Model
+
+The predictor variables were selected based on findings from the exploratory data analysis and their potential relationship with title popularity.
+
+The following variables were included in the model:
+
+* **available_globally** – indicates whether a title is available worldwide.
+* **content_type** – distinguishes between movies and television shows.
+* **release_year** – represents the year in which the title was released.
+* **report_half** – identifies the reporting period during which viewership was measured.
+
+These variables were chosen because previous analysis suggested that distribution strategy, content format, and release timing may influence audience engagement and overall popularity.
+
+---
+
+## Preparing the Modeling Dataset
+
+Before splitting the data, we keep only the variables needed for the model and remove rows with missing values in the selected predictors.
+
+```{r}
+netflix_model_selected <- netflix_model %>%
+  select(
+    popular,
+    available_globally,
+    content_type,
+    release_year,
+    report_half
+  ) %>%
+  drop_na()
+glimpse(netflix_model_selected)
+```
+
+Removing missing values ensures that the model can be trained without errors. In this case, rows with missing release years are removed because release year is one of the predictors used in the model.
+
+---
+
+## Data Split
+
+The dataset is divided into a training set and a testing set. The training set is used to teach the model, while the testing set is used to evaluate how well the model performs on unseen data.
+
+This prevents us from evaluating the model on the same data it learned from.
+
+```{r}
+set.seed(123) 
+netflix_split <- initial_split(
+  netflix_model_selected,
+  prop = 0.75,
+  strata = popular 
+)
+netflix_train <- training(netflix_split)
+netflix_test <- testing(netflix_split)
+```
+
+A 75/25 split is used:
+  75% of the data is used for training
+  25% of the data is used for testing
+  
+The argument `strata = popular` keeps the proportion of popular and non-popular titles similar in both the training and testing datasets.
+---
+
+## Checking the split
+
+After splitting the data, we check the distribution of the target variable in both sets.
+
+```{r}
+netflix_train %>%
+  count(popular) %>%
+  mutate(percentage = n / sum(n) * 100)
+
+netflix_test %>%
+  count(popular) %>%
+  mutate(percentage = n / sum(n) * 100)
+```
+
+The proportions should be similar because stratified sampling was used. This makes the model evaluation more reliable.
+
+---
+
+## Recipe 
+
+A recipe defines the preprocessing steps that should be applied before fitting the model. In this case, the recipe specifies the formula used for logistic regression.
+The model will try to predict `popular` using global availability, content type, release year, and report half.
+
+```{r}
+netflix_recipe <- recipe(
+  popular ~ available_globally +
+    content_type +
+    release_year +
+    report_half,
+  data = netflix_train )
+```
+
+The recipe helps keep preprocessing and modeling organized. It also makes sure that the same preparation steps are applied consistently during training and testing.
+
+---
+
+## Logistic Regression Model Specification
+
+In this step, the logistic regression model is specified. The function `logistic_reg()` tells R that we want to build a logistic regression model. The engine `glm` is used because logistic regression is a type of generalized linear model.
+
+```{r}
+log_model <- logistic_reg() %>%
+  set_engine("glm")
+```
+
+At this stage, the model is only defined. It has not been trained yet.
+
+---
+
+## Workflow
+
+A workflow combines the recipe and the model into one object.
+
+```{r}
+log_workflow <- workflow() %>%
+  add_recipe(netflix_recipe) %>%
+  add_model(log_model)
+```
+
+The workflow contains both:
+  - the preprocessing instructions
+  - the logistic regression model.
+
+---
+
+## Fitting the Model
+
+The logistic regression model estimates the probability that a title belongs to the popular category based on the selected predictor variables.
+
+The model uses the logit link function to relate the probability of popularity to the explanatory variables. Positive coefficients indicate an increase in the likelihood that a title is classified as popular, while negative coefficients indicate a decrease in that likelihood.
+
+The fitted model provides both predictive capabilities and interpretable estimates of how individual variables influence popularity.
+
+```{r}
+log_fit <- fit(
+  log_workflow,
+  data = netflix_train 
+)
+```
+
+---
+
+## Model Coefficients
+
+The model coefficients show how each predictor is related to the probability of a title being classified as popular.
+
+```{r}
+log_fit %>% 
+  extract_fit_parsnip() %>%
+  tidy()
+```
+
+In logistic regression, positive coefficients indicate that a variable increases the log-odds of a title being popular, while negative coefficients indicate that a variable decreases the log-odds.
+For example, if `available_globallyYes` has a positive coefficient, this suggests that globally available titles are more likely to be popular than titles that are not globally available.
+
+---
+
+## Making Predictions
+
+The trained model is now used to predict the popularity class for titles in the test set.
+
+```{r}
+class_predictions <- predict(
+  log_fit,
+  new_data = netflix_test,
+  type = "class"
+)
+```
+
+This produces predicted classes:
+     - Yes
+     - No
+We also calculate predicted probabilities.
+
+```{r}
+prob_predictions <- predict(
+  log_fit,
+  new_data = netflix_test,
+  type = "prob" )
+```
+
+Predicted probabilities show how confident the model is that a title belongs to each class.
+
+---
+
+## Combining Predictions with Test Data
+
+The predictions are combined with the actual test data so that we can compare predicted popularity with real popularity.
+
+```{r}
+netflix_results <- netflix_test %>%
+  bind_cols(class_predictions) %>%
+  bind_cols(prob_predictions)
+glimpse(netflix_results)
+```
+
+The resulting dataset contains the actual popularity class, the predicted class, and the predicted probabilities.
+
+---
+
+## Model Accuracy
+
+Accuracy measures the proportion of observations that were correctly classified by the model. In this analysis, the logistic regression model achieved an accuracy of approximately 66%.
+
+This result indicates that the model correctly classified about two-thirds of Netflix titles as either popular or non-popular. While accuracy provides an overall measure of performance, it does not reveal the types of classification errors made by the model. Therefore, additional evaluation metrics such as the confusion matrix and ROC analysis are also examined.
+
+
+```{r}
+accuracy(
+  netflix_results,
+  truth = popular,
+  estimate = .pred_class 
+)
+```
+
+Accuracy is easy to understand because it shows the percentage of titles that were correctly classified as popular or not popular.
+However, accuracy alone does not show which types of mistakes the model makes, so we also examine the confusion matrix.
+
+---
+
+## Confusion Matrix
+
+The confusion matrix provides a detailed breakdown of model predictions by comparing predicted classes with actual classes.
+
+The results show that the model correctly identified a large number of popular titles. However, it also misclassified some non-popular titles as popular and vice versa.
+
+Compared with overall accuracy alone, the confusion matrix offers a clearer understanding of where prediction errors occur and whether the model favors one class over another. In this case, the model appears to identify popular titles more effectively than non-popular titles.
+
+```{r}
+conf_mat(
+  netflix_results,
+  truth = popular,
+  estimate = .pred_class 
+)
+```
+
+The confusion matrix shows:
+-how many popular titles were correctly predicted as popular
+-how many non-popular titles were correctly predicted as non-popular
+-how many popular titles were incorrectly predicted as non-popular
+-how many non-popular titles were incorrectly predicted as popular
+This gives a more detailed view of the model's performance than accuracy alone.
+
+---
+
+## Additional Evaluation Metrics
+
+While accuracy provides an overall measure of classification performance, it does not fully describe the types of prediction errors made by the model. Therefore, additional evaluation metrics were calculated.
+
+Precision measures the proportion of titles predicted as popular that were actually popular. Recall (Sensitivity) measures the proportion of truly popular titles that were correctly identified by the model. Specificity measures the model's ability to correctly identify non-popular titles. The F1-score combines precision and recall into a single metric and is particularly useful when both false positives and false negatives are important.
+
+By considering multiple evaluation metrics, a more comprehensive assessment of classification performance can be obtained than by relying solely on accuracy.
+
+
+```{r}
+classification_metrics <- metric_set(
+  accuracy,
+  precision,
+  recall,
+  specificity,
+  f_meas
+)
+
+classification_metrics(
+  netflix_results,
+  truth = popular,
+  estimate = .pred_class
+)
+```
+
+The logistic regression model achieved an accuracy of approximately 66%, indicating that about two-thirds of Netflix titles were correctly classified as popular or non-popular.
+
+The precision value of 0.677 suggests that around 68% of titles predicted as popular were actually popular. The recall value of 0.935 indicates that the model successfully identified most of the truly popular titles.
+
+The F1-score of 0.785 demonstrates a reasonable balance between precision and recall. However, the specificity value of 0.130 shows that the model had difficulty correctly identifying non-popular titles. This suggests that the model tends to classify titles as popular more often than non-popular.
+
+Overall, these metrics indicate that the model is effective at identifying popular titles but less effective at distinguishing titles that are not popular.
+
+---
+
+## ROC Curve and AUC
+
+The Receiver Operating Characteristic (ROC) curve evaluates model performance across different classification thresholds by comparing the true positive rate with the false positive rate.
+
+The Area Under the Curve (AUC) summarizes the overall discriminative ability of the model. An AUC value closer to 1 indicates excellent separation between classes, whereas a value close to 0.5 suggests performance similar to random guessing.
+
+Because AUC is based on predicted probabilities rather than fixed class labels, it provides a robust measure of classification quality and complements the information provided by accuracy and the confusion matrix.
+
+```{r}
+roc_auc(
+  netflix_results,
+  truth = popular,
+  .pred_Yes
+)
+netflix_results %>%
+  roc_curve(
+    truth = popular,
+    .pred_Yes
+  ) %>%
+  autoplot() +
+  labs(
+    title = "ROC Curve for Netflix Popularity Prediction",
+    subtitle = "AUC = 63.9%",
+    x = "1 - Specificity",
+    y = "Sensitivity"
+  ) +
+  theme_minimal()
+```
+
+A higher AUC means that the model is better at distinguishing between popular and non-popular titles.
+
+The ROC curve shows that the model performs better than random guessing, as the curve is above the diagonal reference line. However, the curve is not very far from the diagonal, which matches the AUC value of 0.639. This indicates that the model has only moderate ability to distinguish between popular and non-popular Netflix titles.
+
+---
+
+## Interpretation of the Model
+
+The logistic regression model was developed to predict whether a Netflix title would be classified as popular based on global availability, content type, release year, and reporting period.
+
+The evaluation results indicate that the model achieved moderate classification performance. The accuracy of approximately 66% shows that the model correctly classified about two-thirds of titles in the testing dataset. The high recall value (93.5%) indicates that the model was successful at identifying most popular titles. However, the low specificity (13.0%) suggests that the model had difficulty correctly identifying non-popular titles and tended to predict the popular class more frequently.
+
+The model achieved an AUC value of approximately 0.639, indicating that it performs better than random guessing but has limited ability to clearly distinguish between popular and non-popular titles.
+
+Overall, the results suggest that variables such as global availability, content type, release year, and reporting period contain useful information about popularity. However, additional factors that are not available in the dataset likely play an important role in determining audience engagement.
+
+---
+
+## Conclusion
+
+This section applied logistic regression to predict whether a Netflix title would be classified as popular based on selected title characteristics. A binary target variable was created using the median number of views, allowing popularity to be modeled as a classification problem.
+
+The model used global availability, content type, release year, and reporting period as predictors. Evaluation results showed an accuracy of approximately 66% and an AUC of 0.639, indicating moderate predictive performance. The model was particularly effective at identifying popular titles, as demonstrated by its high recall value, but was less successful at correctly identifying non-popular titles.
+
+These findings suggest that title characteristics provide useful information for predicting popularity, although they do not fully explain viewing behavior. Popularity is likely influenced by additional factors such as genre, cast, marketing activities, recommendation algorithms, and social trends that are not included in the dataset.
+
+Overall, the logistic regression model serves as a useful baseline classification approach and demonstrates how statistical modeling can be applied to understand popularity patterns within Netflix engagement data.
+

@@ -1,0 +1,331 @@
+---
+title: "02_eda"
+author: "Wint, Serra, Lyes, Aung"
+date: "2026-05-13"
+output:
+  html_document:
+    df_print: paged
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## Introduction
+
+In this section we explore the cleaned Netflix viewing dataset. Our goal is to understand what the data contains, spot interesting patterns, and answer specific questions about what people watch on Netflix.
+
+Our main questions are:
+
+1. What is the basic split between movies and shows in the catalogue?
+2. Do people watch movies more or shows — which gets more views per title?
+3. What are the top 10 most watched movies and shows?
+4. Do movies or shows drop off faster in viewership over time?
+5. Has total Netflix viewership grown over the four reporting periods?
+6. Do globally available titles get more views than regional ones?
+7. Is Netflix shifting its strategy towards more shows over time?
+8. How extreme is the viewership gap between titles?
+9. How do most titles perform — are there more low, medium or high viewership titles?
+
+---
+
+```{r load}
+library(tidyverse)
+
+netflix_clean <- read.csv(file.path("data", "netflix_clean.csv"))
+```
+
+---
+
+## Getting to Know the Data
+
+Before making any charts, we take a quick look at the structure of the cleaned dataset. This tells us how many titles we have, what variables are available, and whether the data loaded correctly.
+
+```{r structure}
+dim(netflix_clean)
+glimpse(netflix_clean)
+summary(netflix_clean)
+```
+
+The cleaned dataset contains 63,900 titles across movies and shows, spread across four reporting periods from 2023 to 2025. Most columns loaded correctly with the expected types. The most notable issue is that 43,405 titles are missing a release date, which is expected since older titles were not always recorded with a release date by Netflix. We will keep these rows but use the `missing_release_date` column to be aware of them during analysis.
+
+---
+
+## What is the basic split between movies and shows?
+
+We calculate the number of titles that are movies versus shows in the dataset. Before comparing viewership, we need to know whether one type dominates the catalogue. If there are far more movies than shows, that could affect how we interpret later results.
+
+```{r content-type-count}
+netflix_clean %>%
+  count(content_type, sort = TRUE)
+```
+
+```{r content-type-chart}
+netflix_clean %>%
+  count(content_type) %>%
+  ggplot(aes(x = content_type, y = n, fill = content_type)) +
+  geom_bar(stat = "identity", show.legend = FALSE) +
+  labs(
+    title = "Number of Titles by Content Type",
+    x = "Content Type",
+    y = "Number of Titles"
+  ) +
+  theme_minimal()
+```
+
+Netflix's catalog leans heavily toward movies, which make up roughly 57% of everything available (36,109 movies compared to 27,791 shows). Netflix's baseline catalog leans heavily toward standalone features. If popularity were purely driven by the sheer amount of options on the shelf, movies should naturally win out. We must take into consideration this imbalance when we compare movies ans tv shows.
+
+---
+
+## Do people watch movies more or shows?
+
+We are testing whether subscribers actually spend more time on movies or TV series. We use `views` rather than `hours_viewed` because views already accounts for runtime, it tells us how many times a title was watched from start to finish, making it a fair comparison between movies and shows of different lengths.
+
+Total hours watched would unfairly favor shows since they are naturally longer. We report both mean and median because a few massive hits can pull the mean up, so the median gives a better picture of what a typical title gets.
+
+```{r viewership-by-type}
+netflix_clean %>%
+  group_by(content_type) %>%
+  summarise(
+    avg_views    = mean(views, na.rm = TRUE),
+    median_views = median(views, na.rm = TRUE)
+  )
+```
+
+
+```{r viewership-by-type-chart}
+netflix_clean %>%
+  group_by(content_type) %>%
+  summarise(median_views = median(views, na.rm = TRUE)) %>%
+  ggplot(aes(x = content_type, y = median_views, fill = content_type)) +
+  geom_bar(stat = "identity", show.legend = FALSE) +
+  labs(
+    title = "Median Views per Title by Content Type",
+    x = "Content Type",
+    y = "Median Views"
+  ) +
+  theme_minimal()
+```
+
+A typical TV show pulls in around 400,000 baseline views, whereas a typical movie stops closer to 300,000 views. Even though Netflix has fewer shows sitting on its shelves, an individual show is much more effective at capturing a typical user's attention than an individual movie.
+
+---
+
+## What are the top 10 most watched movies and shows?
+
+We want to look at the absolute highest tier of success on the platform. By separating movies and shows into their own individual leaderboards, we can see if the top spot is constantly fought over by close competitors, or if there is a single "mega-hit" that takes over.
+
+```{r top10-movies}
+netflix_clean %>%
+  filter(content_type == "Movie") %>%
+  arrange(desc(views)) %>%
+  slice_head(n = 10) %>%
+  select(title, views, report) %>%
+  ggplot(aes(x = reorder(title, views), y = views / 1e6, fill = report)) +
+  geom_bar(stat = "identity") +
+  coord_flip() +
+  labs(
+    title = "Top 10 Most Watched Movies",
+    x = "Title",
+    y = "Views (millions)",
+    fill = "Report Period"
+  ) +
+  theme_minimal()
+```
+
+```{r top10-shows}
+netflix_clean %>%
+  filter(content_type == "Show") %>%
+  arrange(desc(views)) %>%
+  slice_head(n = 10) %>%
+  select(title, views, report) %>%
+  ggplot(aes(x = reorder(title, views), y = views / 1e6, fill = report)) +
+  geom_bar(stat = "identity") +
+  coord_flip() +
+  labs(
+    title = "Top 10 Most Watched Shows",
+    x = "Title",
+    y = "Views (millions)",
+    fill = "Report Period"
+  ) +
+  theme_minimal()
+```
+
+The movie leaderboard shows a highly competitive, gradual step-down where Back in Action leads closely. On the other side, the show chart is heavily dominated by Squid Game Season 2 , which completely breaks the scale at around 200 million views.
+
+Top-performing movies behave predictably, whereas top-performing TV series are vulnerable to massive, runaway cultural trends. A viral show can generate a performance gap over standard hits that standalone movies simply cannot replicate.
+
+---
+
+## Do movies or shows drop off faster in viewership over time?
+
+We track average views per title across the four reporting periods for movies and shows separately. This tells us whether one type holds its audience better over time or whether both decline at the same rate.
+
+```{r viewership-dropoff}
+netflix_clean %>%
+  group_by(report, content_type) %>%
+  summarise(avg_views_millions = mean(views, na.rm = TRUE) / 1e6) %>%
+  ggplot(aes(x = report, y = avg_views_millions, group = content_type, color = content_type)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  labs(
+    title = "Viewership Trends Across Reporting Periods",
+    x     = "Reporting Period",
+    y     = "Average Views (Millions)",
+    color = "Content Type"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+The chart shows that average views for movies have declined more steeply across reporting periods compared to shows, suggesting movies lose their audience faster over time. Shows maintain a higher average for longer, partly because popular titles like Squid Game Season 2 continue accumulating views across multiple periods. This supports the idea that serialized content retains its audience better than standalone movies.
+
+---
+
+## Has total Netflix viewership grown over time?
+
+We are tracking if the collective time spent on Netflix is rising, falling, or flatlining across our four windows. This tells us whether the platform's total viewer base is expanding or shrinking.
+
+```{r views-by-period}
+netflix_clean %>%
+  group_by(report) %>%
+  summarise(
+    total_hours_billions = round(sum(hours_viewed, na.rm = TRUE) / 1e9, 1),
+    n_titles             = n()
+  )
+```
+
+
+```{r views-by-period-chart}
+netflix_clean %>%
+  group_by(report) %>%
+  summarise(total_hours = sum(hours_viewed, na.rm = TRUE)) %>%
+  ggplot(aes(x = report, y = total_hours / 1e9, group = 1)) +
+  geom_line(color = "steelblue", linewidth = 1) +
+  geom_point(color = "steelblue", size = 3) +
+  labs(
+    title = "Total Hours Viewed by Reporting Period",
+    x     = "Report Period",
+    y     = "Total Hours Viewed (billions)"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+Netflix's overall viewer engine is expanding, but it grows in two different ways. The initial rise into 2024 came from general viewing growth, while the steep climb into 2025 coincides directly with the release of Squid Game Season 2 in December 2024.
+
+---
+
+## Do globally available titles get more views than regional ones?
+
+A title open to the whole world will obviously get more views than one locked to a single country. What we are actually testing here is the efficiency of Netflix's distribution strategy. We want to see if their global titles convert to high-performing content, or if regional titles can still hold their own despite their smaller footprint.
+
+
+```{r global-vs-regional}
+netflix_clean %>%
+  group_by(available_globally) %>%
+  summarise(
+    n_titles     = n(),
+    median_views = median(views, na.rm = TRUE),
+    median_hours = median(hours_viewed, na.rm = TRUE)
+  )
+```
+
+
+```{r global-vs-regional-chart}
+netflix_clean %>%
+  group_by(available_globally) %>%
+  summarise(median_views = median(views, na.rm = TRUE)) %>%
+  ggplot(aes(x = available_globally, y = median_views, fill = available_globally)) +
+  geom_bar(stat = "identity", show.legend = FALSE) +
+  labs(
+    title = "Median Views: Global vs Regional Titles",
+    x     = "Available Globally",
+    y     = "Median Views"
+  ) +
+  theme_minimal()
+```
+
+Globally available titles attract 3.5 times more median views: 700,000 versus 200,000 for regional titles. Rather than just stating the obvious advantage of scale, this shows that Netflix's decisions on titles to take global are working exactly as intended. They successfully identify high-potential content and save expensive global localization and licensing rights for titles that reliably convert.
+
+---
+
+## Is Netflix shifting its strategy towards more shows over time?
+
+We want to see if Netflix is actively changing their business model for current trends. Are they deliberately moving away from standalone movies and towards episodic series that keep subscribers engaged over months?
+
+```{r strategy-shift}
+netflix_clean %>%
+  count(report, content_type) %>%
+  ggplot(aes(x = report, y = n, fill = content_type)) +
+  geom_bar(stat = "identity", position = "fill") +
+  labs(
+    title = "Proportion of Movies vs Shows by Report Period",
+    x     = "Report Period",
+    y     = "Proportion",
+    fill  = "Content Type"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+The proportion of TV shows in the reporting catalog has consistently increased from 40% in late 2023 to nearly 50% by early 2025, closing the inventory gap with movies. Netflix is executing a clear, long-term strategic shift. They are changing their strategy to favor multi-episode formats because continuous storytelling is structurally better at retaining subscribers over time.
+
+---
+
+## How extreme is the viewership gap between titles?
+
+The distribution of views across all titles, how many titles get very few views versus how many get millions. Visualizing this distribution chart helps spreads out every single title on the platform to show whether success is shared evenly or if there is a massive gap between hits and the rest.
+
+```{r viewership-gap}
+netflix_clean %>%
+  filter(!is.na(views)) %>%
+  ggplot(aes(x = views / 1e6)) +
+  geom_histogram(bins = 50, fill = "steelblue", color = "white") +
+  facet_wrap(~ content_type) +
+  coord_cartesian(xlim = c(0, 10)) +
+  labs(
+    title = "Distribution of Views Across Titles (up to 10M views)",
+    x     = "Views (millions)",
+    y     = "Number of Titles"
+  ) +
+  theme_minimal()
+```
+
+Both movies and shows map out an identical, severe drop-off where an overwhelming majority of titles group far below the 2.5 million view mark, while a tiny group trails off to the extreme. The vast majority of items in the catalog show minimal engagement, meaning Netflix relies on a handful of hits to carry the weight of a medium catalog.
+
+---
+
+## How do most titles perform? Are there more low, medium or high viewership titles?
+
+Categorizing views into distinct performance tiers lets us simplify the continuous long-tail graph. It directly shows whether movies or shows have a healthier distribution of "middle-class" content that achieves reliable, mid-tier success.
+
+```{r hours-category}
+netflix_clean %>%
+  mutate(hours_category = factor(hours_category, levels = c("Low", "Medium", "High"))) %>%
+  filter(!is.na(hours_category)) %>% 
+  count(content_type, hours_category) %>%
+  ggplot(aes(x = hours_category, y = n, fill = content_type)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(
+    title = "Number of Titles by Viewership Category and Content Type",
+    x     = "Viewership Category",
+    y     = "Number of Titles",
+    fill  = "Content Type"
+  ) +
+  theme_minimal()
+```
+
+We can see that Netflix has a huge amount of movies that nobody is really watching (around 23,000 titles). Even though Netflix has fewer shows than movies overall, shows significantly outperform movies in both the Medium and High categories. A TV show on Netflix is much more likely to achieve medium-to-high sustained success than a movie.
+
+---
+
+## Summary
+
+This analysis explored Netflix viewing data across 63,900 titles from four reporting periods between 2023 and 2025. The key findings are:
+
+- Movies make up 57% of the catalogue but a typical show gets more views per title, 400,000 versus 300,000 for movies
+- Squid Game Season 2 stands out as the clearest outlier, reaching 200 million views and visibly driving the platform's overall growth into 2025
+- Movie viewership drops off sharply across reporting periods while shows decline much more slowly, showing that episodic content holds its audience better
+- Globally available titles get 3.5 times more median views than regional ones, reflecting Netflix's strategy of reserving global releases for its strongest content
+- Netflix is gradually shifting towards more shows, from 40% of the catalogue in 2023 to nearly 50% by 2025
+- Most titles regardless of type receive very few views, with the vast majority sitting below 2.5 million. Shows however are more likely than movies to reach medium or high viewership tiers

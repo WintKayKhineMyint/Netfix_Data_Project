@@ -1,0 +1,1219 @@
+---
+title: "netflix_data_project"
+author: "Wint,Serrafina,Lyes,Aung"
+date: "2026-06-18"
+output:
+  pdf_document: 
+    latex_engine: xelatex
+  html_document: default
+---
+
+# Data Cleaning and Preparation
+
+In this section, we load the Netflix viewing dataset, examine its structure, check variable types and missing values, clean possible inconsistencies, and transform the data into a suitable format for further analysis.
+
+```{r setup, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(janitor)
+library(lubridate)
+library(broom)
+library(car)
+library(tidymodels)
+```
+
+## 1. Loading the Data
+
+The dataset contain two separate files: one for movies and one for shows. We read directly from GitHub and assign to an object with TidierFiles.
+
+```{r}
+movies <- read_csv(
+  "https://raw.githubusercontent.com/rfordatascience/tidytuesday/main/data/2025/2025-07-29/movies.csv",
+  show_col_types = FALSE
+)
+
+shows <- read_csv(
+  "https://raw.githubusercontent.com/rfordatascience/tidytuesday/main/data/2025/2025-07-29/shows.csv",
+  show_col_types = FALSE
+)
+```
+
+## 2. Examining the Original Data
+
+Before cleaning, we inspect the structure of both datasets. This helps us understand the number of rows, columns, variable names, and data types.
+
+```{r}
+glimpse(movies)
+glimpse(shows)
+
+summary(movies)
+summary(shows)
+```
+
+Both datasets have the same main variables. Since the structure is the same, the two datasets can be combined after adding a column that identifies whether the row is a movie or a show.
+
+## 3. Checking Missing Values
+
+We check missing values in each column to understand whether any variables require special handling.
+
+```{r}
+colSums(is.na(movies))
+colSums(is.na(shows))
+```
+
+## 4. Adding Content Type
+
+Before combining the datasets, we add a new variable called content_type which will allow us to distinguish movies from shows after merging the data.
+
+```{r}
+movies <- movies %>%
+  mutate(content_type = "Movie")
+
+shows <- shows %>%
+  mutate(content_type = "Show")
+```
+
+## 5.Checking Duplicates Before Cleaning
+
+We combine the raw datasets temporarily to check the number of rows and duplicated observations before cleaning. This step helps us to check whether the dataset contains repeated rows. Removing duplicates is important as repeated observations could distort the results of charts and models.
+
+```{r}
+combined_raw <- bind_rows(movies, shows)
+
+n_before_cleaning <- nrow(combined_raw)
+
+duplicate_count_before <- combined_raw %>%
+  duplicated() %>%
+  sum()
+
+n_before_cleaning
+duplicate_count_before
+```
+
+## 6. Cleaning and Transforming the Data
+
+In this step, we clean column names, remove duplicated rows, convert variables into suitable formats, create useful date-based variables, and prepare performance categories.
+
+Rows with missing title, hours_viewed, or views were removed because these variables are essential for the project. Missing release dates were kept but marked using the variable missing_release_date.
+
+```{r}
+netflix_clean <- combined_raw %>%
+  clean_names() %>%
+  distinct() %>%
+  mutate(
+    release_date = as.Date(release_date),
+    hours_viewed = as.numeric(hours_viewed),
+    views = as.numeric(views),
+    available_globally = as.factor(available_globally),
+    content_type = as.factor(content_type),
+    report = as.character(report),
+
+    runtime_minutes = case_when(
+  is.na(runtime) ~ NA_real_,
+  TRUE ~ coalesce(as.numeric(str_extract(runtime, "\\d+(?=H)")), 0) * 60 +
+    coalesce(as.numeric(str_extract(runtime, "\\d+(?=M)")), 0)
+),
+
+    release_year = year(release_date),
+    release_month = month(release_date),
+    release_month_name = month(release_date, label = TRUE),
+    release_quarter = quarter(release_date),
+    release_decade = floor(release_year / 10) * 10,
+
+    report_year = str_extract(report, "2023|2024|2025"),
+
+    report_half = case_when(
+      str_detect(report, "Jan-Jun") ~ "First half",
+      str_detect(report, "Jul-Dec") ~ "Second half",
+      TRUE ~ "Unknown"
+    ),
+
+    hours_category = case_when(
+      hours_viewed < 1000000 ~ "Low",
+      hours_viewed < 10000000 ~ "Medium",
+      TRUE ~ "High"
+    ),
+
+    views_category = case_when(
+      views < 100000 ~ "Low",
+      views < 1000000 ~ "Medium",
+      TRUE ~ "High"
+    ),
+
+    missing_release_date = is.na(release_date)
+  ) %>%
+  filter(
+    !is.na(title),
+    !is.na(hours_viewed),
+    !is.na(views)
+  )
+```
+
+## 7. Checking the Cleaned Data
+
+After cleaning, we examine the final structure of the dataset. The cleaned dataset now contains both movies and shows in one table. It also includes new variables that are useful for later exploratory analysis and modeling.
+
+```{r}
+glimpse(netflix_clean)
+summary(netflix_clean)
+```
+
+## 8. Checking Missing Values After Cleaning
+
+Some missing values may remain in release-date-related variables such as release_year, release_month, and release_quarter. This is expected because some titles have no recorded release date. Instead of deleting those rows, we keep them and use the missing_release_date variable to identify them.
+
+```{r}
+colSums(is.na(netflix_clean))
+```
+
+## 9. Checking Duplicates After Cleaning
+
+```{r}
+n_after_cleaning <- nrow(netflix_clean)
+
+duplicate_count_after <- netflix_clean %>%
+  duplicated() %>%
+  sum()
+
+n_after_cleaning
+duplicate_count_after
+```
+
+## 10. Checking Invalid or Suspicious Values
+
+We also check for impossible values, such as negative viewing hours, negative views, missing titles or non-positive runtime.
+
+```{r}
+netflix_clean %>% filter(hours_viewed < 0)
+
+netflix_clean %>% filter(views < 0)
+
+netflix_clean %>% filter(runtime_minutes <= 0)
+
+netflix_clean %>% filter(is.na(title) | title == "")
+```
+
+The checks for negative hours, negtive views, non-positive runtime, and missing titles all return 0 rows, so there are no impossible values. The very short and very long runtimes that remain (a 2-minute minimum and a \~23,853-minute maximum) are genuine: short films and cumulative multi-season show runtimes respectively — not errors.
+
+## 11. Saving the Cleaned Dataset
+
+Finally, we save the cleaned dataset so it can be reused in later sections of the project.
+
+```{r save-cleaned-data}
+dir.create("data", showWarnings = FALSE)
+write_csv(netflix_clean, "data/netflix_clean.csv")
+```
+
+## Summary of Data Cleaning
+
+In this part, we loaded the movies and shows datasets, inspected their structure, checked missing values, and combined them into one dataset. We added a content_type variable to distinguish movies and shows. Then when we removed duplicated rows, converted important variables into suitable formats, and created new variables. Missing release dates were not removed because they may still belong to useful observations, but they were marked using a new indicator variable. The final cleaned dataset is ready for exploratory data analysis and modeling.
+
+# Exploratory Data Analysis (EDA)
+
+In this section we explore the cleaned Netflix viewing dataset. Our goal is to understand what the data contains, spot interesting patterns, and answer specific questions about what people watch on Netflix.
+
+Our main questions are:
+
+1.  What is the basic split between movies and shows in the catalogue?
+2.  Do people watch movies more or shows — which gets more views per title?
+3.  What are the top 10 most watched movies and shows?
+4.  Do movies or shows drop off faster in viewership over time?
+5.  Has total Netflix viewership grown over the four reporting periods?
+6.  Do globally available titles get more views than regional ones?
+7.  Is Netflix shifting its strategy towards more shows over time?
+8.  How extreme is the viewership gap between titles?
+9.  How do most titles perform — are there more low, medium or high viewership titles?
+
+------------------------------------------------------------------------
+
+```{r load}
+library(tidyverse)
+
+netflix_clean <- read.csv(file.path("data", "netflix_clean.csv"))
+```
+
+------------------------------------------------------------------------
+
+## Getting to Know the Data
+
+Before making any charts, we take a quick look at the structure of the cleaned dataset. This tells us how many titles we have, what variables are available, and whether the data loaded correctly.
+
+```{r structure}
+dim(netflix_clean)
+glimpse(netflix_clean)
+summary(netflix_clean)
+```
+
+The cleaned dataset contains 63,900 titles across movies and shows, spread across four reporting periods from 2023 to 2025. Most columns loaded correctly with the expected types. The most notable issue is that 43,405 titles are missing a release date, which is expected since older titles were not always recorded with a release date by Netflix. We will keep these rows but use the `missing_release_date` column to be aware of them during analysis.
+
+------------------------------------------------------------------------
+
+## What is the basic split between movies and shows?
+
+We calculate the number of titles that are movies versus shows in the dataset. Before comparing viewership, we need to know whether one type dominates the catalogue. If there are far more movies than shows, that could affect how we interpret later results.
+
+```{r content-type-count}
+netflix_clean %>%
+  count(content_type, sort = TRUE)
+```
+
+```{r content-type-chart}
+netflix_clean %>%
+  count(content_type) %>%
+  ggplot(aes(x = content_type, y = n, fill = content_type)) +
+  geom_bar(stat = "identity", show.legend = FALSE) +
+  labs(
+    title = "Number of Titles by Content Type",
+    x = "Content Type",
+    y = "Number of Titles"
+  ) +
+  theme_minimal()
+```
+
+Netflix's catalog leans heavily toward movies, which make up roughly 57% of everything available (36,109 movies compared to 27,791 shows). Netflix's baseline catalog leans heavily toward standalone features. If popularity were purely driven by the sheer amount of options on the shelf, movies should naturally win out. We must take into consideration this imbalance when we compare movies ans tv shows.
+
+------------------------------------------------------------------------
+
+## Do people watch movies more or shows?
+
+We are testing whether subscribers actually spend more time on movies or TV series. We use `views` rather than `hours_viewed` because views already accounts for runtime, it tells us how many times a title was watched from start to finish, making it a fair comparison between movies and shows of different lengths.
+
+Total hours watched would unfairly favor shows since they are naturally longer. We report both mean and median because a few massive hits can pull the mean up, so the median gives a better picture of what a typical title gets.
+
+```{r viewership-by-type}
+netflix_clean %>%
+  group_by(content_type) %>%
+  summarise(
+    avg_views    = mean(views, na.rm = TRUE),
+    median_views = median(views, na.rm = TRUE)
+  )
+```
+
+```{r viewership-by-type-chart}
+netflix_clean %>%
+  group_by(content_type) %>%
+  summarise(median_views = median(views, na.rm = TRUE)) %>%
+  ggplot(aes(x = content_type, y = median_views, fill = content_type)) +
+  geom_bar(stat = "identity", show.legend = FALSE) +
+  labs(
+    title = "Median Views per Title by Content Type",
+    x = "Content Type",
+    y = "Median Views"
+  ) +
+  theme_minimal()
+```
+
+A typical TV show pulls in around 400,000 baseline views, whereas a typical movie stops closer to 300,000 views. Even though Netflix has fewer shows sitting on its shelves, an individual show is much more effective at capturing a typical user's attention than an individual movie.
+
+------------------------------------------------------------------------
+
+## What are the top 10 most watched movies and shows?
+
+We want to look at the absolute highest tier of success on the platform. By separating movies and shows into their own individual leaderboards, we can see if the top spot is constantly fought over by close competitors, or if there is a single "mega-hit" that takes over.
+
+```{r top10-movies}
+netflix_clean %>%
+  filter(content_type == "Movie") %>%
+  arrange(desc(views)) %>%
+  slice_head(n = 10) %>%
+  select(title, views, report) %>%
+  ggplot(aes(x = reorder(title, views), y = views / 1e6, fill = report)) +
+  geom_bar(stat = "identity") +
+  coord_flip() +
+  labs(
+    title = "Top 10 Most Watched Movies",
+    x = "Title",
+    y = "Views (millions)",
+    fill = "Report Period"
+  ) +
+  theme_minimal()
+```
+
+```{r top10-shows}
+netflix_clean %>%
+  filter(content_type == "Show") %>%
+  arrange(desc(views)) %>%
+  slice_head(n = 10) %>%
+  select(title, views, report) %>%
+  ggplot(aes(x = reorder(title, views), y = views / 1e6, fill = report)) +
+  geom_bar(stat = "identity") +
+  coord_flip() +
+  labs(
+    title = "Top 10 Most Watched Shows",
+    x = "Title",
+    y = "Views (millions)",
+    fill = "Report Period"
+  ) +
+  theme_minimal()
+```
+
+The movie leaderboard shows a highly competitive, gradual step-down where Back in Action leads closely. On the other side, the show chart is heavily dominated by Squid Game Season 2 , which completely breaks the scale at around 200 million views.
+
+Top-performing movies behave predictably, whereas top-performing TV series are vulnerable to massive, runaway cultural trends. A viral show can generate a performance gap over standard hits that standalone movies simply cannot replicate.
+
+------------------------------------------------------------------------
+
+## Do movies or shows drop off faster in viewership over time?
+
+We track average views per title across the four reporting periods for movies and shows separately. This tells us whether one type holds its audience better over time or whether both decline at the same rate.
+
+```{r viewership-dropoff}
+netflix_clean %>%
+  group_by(report, content_type) %>%
+  summarise(avg_views_millions = mean(views, na.rm = TRUE) / 1e6) %>%
+  ggplot(aes(x = report, y = avg_views_millions, group = content_type, color = content_type)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  labs(
+    title = "Viewership Trends Across Reporting Periods",
+    x     = "Reporting Period",
+    y     = "Average Views (Millions)",
+    color = "Content Type"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+The chart shows that average views for movies have declined more steeply across reporting periods compared to shows, suggesting movies lose their audience faster over time. Shows maintain a higher average for longer, partly because popular titles like Squid Game Season 2 continue accumulating views across multiple periods. This supports the idea that serialized content retains its audience better than standalone movies.
+
+------------------------------------------------------------------------
+
+## Has total Netflix viewership grown over time?
+
+We are tracking if the collective time spent on Netflix is rising, falling, or flatlining across our four windows. This tells us whether the platform's total viewer base is expanding or shrinking.
+
+```{r views-by-period}
+netflix_clean %>%
+  group_by(report) %>%
+  summarise(
+    total_hours_billions = round(sum(hours_viewed, na.rm = TRUE) / 1e9, 1),
+    n_titles             = n()
+  )
+```
+
+```{r views-by-period-chart}
+netflix_clean %>%
+  group_by(report) %>%
+  summarise(total_hours = sum(hours_viewed, na.rm = TRUE)) %>%
+  ggplot(aes(x = report, y = total_hours / 1e9, group = 1)) +
+  geom_line(color = "steelblue", linewidth = 1) +
+  geom_point(color = "steelblue", size = 3) +
+  labs(
+    title = "Total Hours Viewed by Reporting Period",
+    x     = "Report Period",
+    y     = "Total Hours Viewed (billions)"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+Netflix's overall viewer engine is expanding, but it grows in two different ways. The initial rise into 2024 came from general viewing growth, while the steep climb into 2025 coincides directly with the release of Squid Game Season 2 in December 2024.
+
+------------------------------------------------------------------------
+
+## Do globally available titles get more views than regional ones?
+
+A title open to the whole world will obviously get more views than one locked to a single country. What we are actually testing here is the efficiency of Netflix's distribution strategy. We want to see if their global titles convert to high-performing content, or if regional titles can still hold their own despite their smaller footprint.
+
+```{r global-vs-regional}
+netflix_clean %>%
+  group_by(available_globally) %>%
+  summarise(
+    n_titles     = n(),
+    median_views = median(views, na.rm = TRUE),
+    median_hours = median(hours_viewed, na.rm = TRUE)
+  )
+```
+
+```{r global-vs-regional-chart}
+netflix_clean %>%
+  group_by(available_globally) %>%
+  summarise(median_views = median(views, na.rm = TRUE)) %>%
+  ggplot(aes(x = available_globally, y = median_views, fill = available_globally)) +
+  geom_bar(stat = "identity", show.legend = FALSE) +
+  labs(
+    title = "Median Views: Global vs Regional Titles",
+    x     = "Available Globally",
+    y     = "Median Views"
+  ) +
+  theme_minimal()
+```
+
+Globally available titles attract 3.5 times more median views: 700,000 versus 200,000 for regional titles. Rather than just stating the obvious advantage of scale, this shows that Netflix's decisions on titles to take global are working exactly as intended. They successfully identify high-potential content and save expensive global localization and licensing rights for titles that reliably convert.
+
+------------------------------------------------------------------------
+
+## Is Netflix shifting its strategy towards more shows over time?
+
+We want to see if Netflix is actively changing their business model for current trends. Are they deliberately moving away from standalone movies and towards episodic series that keep subscribers engaged over months?
+
+```{r strategy-shift}
+netflix_clean %>%
+  count(report, content_type) %>%
+  ggplot(aes(x = report, y = n, fill = content_type)) +
+  geom_bar(stat = "identity", position = "fill") +
+  labs(
+    title = "Proportion of Movies vs Shows by Report Period",
+    x     = "Report Period",
+    y     = "Proportion",
+    fill  = "Content Type"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+The proportion of TV shows in the reporting catalog has consistently increased from 40% in late 2023 to nearly 50% by early 2025, closing the inventory gap with movies. Netflix is executing a clear, long-term strategic shift. They are changing their strategy to favor multi-episode formats because continuous storytelling is structurally better at retaining subscribers over time.
+
+------------------------------------------------------------------------
+
+## How extreme is the viewership gap between titles?
+
+The distribution of views across all titles, how many titles get very few views versus how many get millions. Visualizing this distribution chart helps spreads out every single title on the platform to show whether success is shared evenly or if there is a massive gap between hits and the rest.
+
+```{r viewership-gap}
+netflix_clean %>%
+  filter(!is.na(views)) %>%
+  ggplot(aes(x = views / 1e6)) +
+  geom_histogram(bins = 50, fill = "steelblue", color = "white") +
+  facet_wrap(~ content_type) +
+  coord_cartesian(xlim = c(0, 10)) +
+  labs(
+    title = "Distribution of Views Across Titles (up to 10M views)",
+    x     = "Views (millions)",
+    y     = "Number of Titles"
+  ) +
+  theme_minimal()
+```
+
+Both movies and shows map out an identical, severe drop-off where an overwhelming majority of titles group far below the 2.5 million view mark, while a tiny group trails off to the extreme. The vast majority of items in the catalog show minimal engagement, meaning Netflix relies on a handful of hits to carry the weight of a medium catalog.
+
+------------------------------------------------------------------------
+
+## How do most titles perform? Are there more low, medium or high viewership titles?
+
+Categorizing views into distinct performance tiers lets us simplify the continuous long-tail graph. It directly shows whether movies or shows have a healthier distribution of "middle-class" content that achieves reliable, mid-tier success.
+
+```{r hours-category}
+netflix_clean %>%
+  mutate(hours_category = factor(hours_category, levels = c("Low", "Medium", "High"))) %>%
+  filter(!is.na(hours_category)) %>% 
+  count(content_type, hours_category) %>%
+  ggplot(aes(x = hours_category, y = n, fill = content_type)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(
+    title = "Number of Titles by Viewership Category and Content Type",
+    x     = "Viewership Category",
+    y     = "Number of Titles",
+    fill  = "Content Type"
+  ) +
+  theme_minimal()
+```
+
+We can see that Netflix has a huge amount of movies that nobody is really watching (around 23,000 titles). Even though Netflix has fewer shows than movies overall, shows significantly outperform movies in both the Medium and High categories. A TV show on Netflix is much more likely to achieve medium-to-high sustained success than a movie.
+
+------------------------------------------------------------------------
+
+## Summary
+
+This analysis explored Netflix viewing data across 63,900 titles from four reporting periods between 2023 and 2025. The key findings are:
+
+- Movies make up 57% of the catalogue but a typical show gets more views per title, 400,000 versus 300,000 for movies
+- Squid Game Season 2 stands out as the clearest outlier, reaching 200 million views and visibly driving the platform's overall growth into 2025
+- Movie viewership drops off sharply across reporting periods while shows decline much more slowly, showing that episodic content holds its audience better
+- Globally available titles get 3.5 times more median views than regional ones, reflecting Netflix's strategy of reserving global releases for its strongest content
+- Netflix is gradually shifting towards more shows, from 40% of the catalogue in 2023 to nearly 50% by 2025
+- Most titles regardless of type receive very few views, with the vast majority sitting below 2.5 million. Shows however are more likely than movies to reach medium or high viewership tiers
+
+# Linear Regression Model
+
+## Introduction
+
+The purpose of this section is to investigate which factors are associated with Netflix title performance. Based on the exploratory data analysis, we observed differences between movies and shows, differences in global availability, and possible effects of release timing. To examine these relationships more formally, we estimate a linear regression model.
+
+## Research Question
+
+### **Which characteristics are associated with higher viewing hours for Netflix titles?**
+
+------------------------------------------------------------------------
+
+## Loading the Data
+
+```{r load-linear-data, message=FALSE, warning=FALSE}
+netflix_clean <- read_csv(
+  "data/netflix_clean.csv",
+  show_col_types = FALSE
+)
+```
+
+------------------------------------------------------------------------
+
+## Creating Variables for Modelling
+
+The EDA section created several variables that are needed for modelling. Because this file runs independently, they are recreated here. We also set factor levels explicitly so the reference (baseline) category for every predictor is unambiguous rather than relying on alphabetical defaults.
+
+```{r create-variables}
+netflix_clean <- netflix_clean %>%
+  mutate(
+    log_hours_viewed = log1p(hours_viewed),
+    release_recency = case_when(
+      is.na(release_year) ~ "Unknown",
+      release_year >= 2020 ~ "Recent (2020+)",
+      TRUE ~ "Older (before 2020)"
+    ),
+    release_recency = factor(
+      release_recency,
+      levels = c("Older (before 2020)", "Recent (2020+)", "Unknown")
+    ),
+    content_type = factor(content_type, levels = c("Movie", "Show")),
+    available_globally = factor(available_globally, levels = c("No", "Yes")),
+    report_half = factor(report_half, levels = c("First half", "Second half"))
+  )
+```
+
+Baselines: `Movie`, `No` (regional only), `Older (before 2020)`, and `First half`. Every coefficient below is read relative to these.
+
+------------------------------------------------------------------------
+
+## Checking for Redundant Predictors Before Fitting
+
+The EDA noted that `release_recency`'s `"Unknown"` level and `missing_release_date` might be capturing the same information, since `release_recency` is itself derived from `release_year`, which is only missing when `release_date` is missing. We check this directly before deciding what to include in the model:
+
+```{r check-collinearity}
+table(netflix_clean$missing_release_date, netflix_clean$release_recency)
+```
+
+The cross-tab confirms it: every row with `missing_release_date == TRUE` falls under `release_recency == "Unknown"`, and there isn't a single row where the two disagree. The two variables are **perfectly collinear** — two different labels for the same 43,405 titles. Including both in the regression makes the design matrix less than full rank, and R silently drops one of them (returning `NA` for its coefficient, as happened in our first attempt at this model). We therefore exclude `missing_release_date` from the formula and let `release_recency`'s `"Unknown"` level carry that information instead.
+
+------------------------------------------------------------------------
+
+## Model Specification
+
+The dependent variable is:
+
+- `log_hours_viewed`
+
+The independent variables are:
+
+- `content_type`
+- `available_globally`
+- `release_recency` (this absorbs the missing-release-date information via its `"Unknown"` level)
+- `report_half`
+
+A logarithmic transformation is used because the distribution of viewing hours is highly right-skewed.
+
+------------------------------------------------------------------------
+
+## Fitting the Linear Regression Model
+
+```{r linear-model}
+model_linear <- lm(
+  log_hours_viewed ~
+    content_type +
+    available_globally +
+    release_recency +
+    report_half,
+  data = netflix_clean
+)
+
+summary(model_linear)
+```
+
+No more `NA` row — every coefficient is now estimable.
+
+------------------------------------------------------------------------
+
+## Checking Multicollinearity (VIF)
+
+Beyond the diagnostic plots, we formally check that no remaining predictor is redundant with another using the variance inflation factor. Values close to 1 indicate no problematic multicollinearity; values above 5 would be a concern.
+
+```{r vif-check}
+vif(model_linear)
+```
+
+------------------------------------------------------------------------
+
+## Coefficient Estimates
+
+```{r coefficients}
+knitr::kable(tidy(model_linear), digits = 4)
+```
+
+Because the outcome is `log1p(hours_viewed)`, raw coefficients are easier to talk about once converted into a percent-change scale:
+
+```{r coef-interpretation}
+tidy(model_linear) %>%
+  mutate(pct_change_in_hours = (exp(estimate) - 1) * 100) %>%
+  knitr::kable(digits = 4)
+```
+
+## Interpretation
+
+- **Content type**: shows accumulate roughly 276% more hours viewed than movies, holding availability, recency, and reporting period fixed — by far the strongest predictor, consistent with EDA Chart 3 and Chart 6.
+- **Global availability**: titles available worldwide get about 73% more hours than regionally available titles.
+- **Release recency**: titles released in 2020 or later get about 83% more hours than titles from before 2020.
+- **Unknown release date**: titles with no recorded release date show about 33% more hours than pre-2020 titles — but this group is a catch-all bucket rather than a clean recency category, so we interpret it cautiously rather than as a genuine "recency effect."
+- **Report half**: not statistically significant (p is approximately 0.21) — which half of the year a report covers doesn't meaningfully shift viewing hours once the other factors are accounted for.
+
+All p-values below 0.05 are considered statistically significant; report half is the only exception.
+
+------------------------------------------------------------------------
+
+## Goodness of Fit
+
+```{r model-fit}
+knitr::kable(glance(model_linear), digits = 4)
+```
+
+R² is 0.202 — dropping the aliased predictor doesn't change model fit at all (aliased terms carry zero unique information), so this matches the original output exactly. The model explains about 20% of the variation in log hours viewed; the remaining about 80% likely reflects factors not in this dataset (genre, marketing spend, cast, word-of-mouth, etc.). Adjusted R² is identical to R² since we have a very large sample relative to the number of predictors.
+
+------------------------------------------------------------------------
+
+## Diagnostic Plots
+
+```{r diagnostics, fig.width=8, fig.height=8}
+par(mfrow = c(2,2))
+plot(model_linear)
+```
+
+## Diagnostic Interpretation
+
+- **Residuals vs Fitted / Scale-Location**: the vertical "striping" is expected here, not a red flag — since every predictor is categorical, fitted values only take a small number of discrete combinations (2 × 2 × 3 × 2 = 24 possible fitted values), so residuals naturally cluster into vertical bands at each one.
+- **Q-Q plot**: residuals follow the diagonal reasonably well through the middle but bend upward in the right tail, meaning a handful of titles get far more hours than the model predicts even after the log transform — the blockbuster effect isn't fully captured by these categorical predictors alone.
+- **Residuals vs Leverage**: a few points are flagged for high leverage/Cook's distance. We can name them directly:
+
+```{r influential-points}
+model_diag <- augment(model_linear, data = netflix_clean)
+
+model_diag %>%
+  arrange(desc(.cooksd)) %>%
+  select(title, content_type, hours_viewed, log_hours_viewed, .fitted, .resid, .hat, .cooksd) %>%
+  slice_head(n = 10) %>%
+  knitr::kable(digits = 3)
+```
+
+------------------------------------------------------------------------
+
+## Out-of-Sample Prediction Check
+
+R² measures how well the model fits the data it was trained on, but the project asks us to compare models partly on prediction quality — so we hold out 20% of titles the model never sees during fitting, and check how well it predicts those instead.
+
+```{r train-test-split}
+set.seed(42)
+
+n <- nrow(netflix_clean)
+train_idx <- sample(seq_len(n), size = floor(0.8 * n))
+
+train_data <- netflix_clean[train_idx, ]
+test_data  <- netflix_clean[-train_idx, ]
+
+model_train <- lm(
+  log_hours_viewed ~ content_type + available_globally + release_recency + report_half,
+  data = train_data
+)
+
+test_predictions <- predict(model_train, newdata = test_data)
+
+rmse_log <- sqrt(mean((test_data$log_hours_viewed - test_predictions)^2))
+
+sst <- sum((test_data$log_hours_viewed - mean(test_data$log_hours_viewed))^2)
+sse <- sum((test_data$log_hours_viewed - test_predictions)^2)
+r2_out_of_sample <- 1 - sse / sst
+
+rmse_log
+r2_out_of_sample
+```
+
+Keep `rmse_log` and `r2_out_of_sample` handy — they're the numbers to put side-by-side with the second model's out-of-sample performance in your final comparison section.
+
+------------------------------------------------------------------------
+
+## Conclusions
+
+A linear regression model was used to investigate factors associated with Netflix viewing hours, using content type, global availability, release recency, and reporting period as predictors. An initial version of the model also included a missing-release-date flag, but we found it was perfectly collinear with `release_recency`'s `"Unknown"` category and removed it; this had no effect on the model's fit, only on whether R could estimate every coefficient cleanly.
+
+Content type is by far the strongest predictor — shows draw dramatically more viewing hours than movies, consistent with the EDA. Global availability and recent release date both increase viewing hours meaningfully, while reporting half has no significant effect. The model explains a modest 20% of variance in log hours viewed, and diagnostics show that influence is concentrated in a small number of breakout titles, suggesting that unmeasured factors (genre, cast, marketing) likely matter as much or more than the characteristics captured here. The out-of-sample RMSE and R² above give an honest baseline for comparing this model's predictive value against the second model.
+
+# Logistic regression
+
+## Introduction
+
+In the previous stages of this project, the Netflix engagement dataset was cleaned, transformed, and explored using descriptive statistics and visualizations. The exploratory data analysis revealed several patterns that may influence title popularity, including differences between movies and shows, the impact of global availability, and variations in viewership across reporting periods.
+
+While descriptive analysis helps identify trends, it does not allow us to estimate the combined effect of multiple variables on popularity. Therefore, a predictive model is required to investigate which characteristics are associated with higher levels of viewership.
+
+This section applies logistic regression to model the probability that a Netflix title is classified as popular. Logistic regression is a widely used statistical method for binary classification problems because it estimates the relationship between a categorical outcome and a set of explanatory variables.
+
+To create a binary target variable, titles were classified as either popular or non-popular based on whether their number of views was above or below the median number of views in the dataset. The model then evaluates whether variables such as global availability, content type, release year, and reporting period can help predict title popularity.
+
+------------------------------------------------------------------------
+
+## Load Libraries and Data
+
+```{r}
+library(tidymodels)
+library(tidyverse)
+```
+
+```{r}
+netflix_clean <- read.csv(file.path("data", "netflix_clean.csv"))
+```
+
+------------------------------------------------------------------------
+
+## Inspect the Cleaned Dataset
+
+Before building the logistic regression model, the cleaned dataset is inspected to verify that all variables required for the analysis are available and properly formatted. Examining the structure of the dataset helps identify variable types, detect potential data issues, and ensure that categorical and numerical variables are suitable for modeling.
+
+The dataset contains information about Netflix titles, including their content type, release year, reporting period, global availability status, and total number of views. These variables will be used to construct the predictive model.
+
+```{r}
+glimpse(netflix_clean)
+```
+
+------------------------------------------------------------------------
+
+## Creating the Target Variable
+
+Logistic regression requires a binary dependent variable. Since the original dataset contains the number of views as a continuous numerical variable, a new binary variable called `popular` was created.
+
+A title is classified as popular when its number of views is greater than the median number of views observed in the dataset. Titles with views equal to or below the median are classified as non-popular.
+
+The median was selected as the threshold because viewership data is highly skewed. A small number of titles attract exceptionally large audiences, while many titles receive relatively low numbers of views. Unlike the mean, the median is less affected by extreme values and therefore provides a more balanced separation between high-performing and lower-performing titles.
+
+This transformation converts the problem into a binary classification task that is suitable for logistic regression.
+
+```{r}
+netflix_model <- netflix_clean %>%
+  mutate(
+    popular = ifelse(
+      views > median(views, na.rm = TRUE),
+      "Yes",
+      "No" ),
+    popular = factor(popular, levels = c("No", "Yes")),
+    available_globally = factor(available_globally),
+    content_type = factor(content_type),
+    report_half = factor(report_half) )
+```
+
+------------------------------------------------------------------------
+
+## Checking the Target Variable
+
+```{r}
+netflix_model %>%
+  count(popular)
+netflix_model %>%
+  count(popular) %>%
+  mutate(percentage = n / sum(n) * 100)
+```
+
+Because the target was created using the median, the two classes should be relatively balanced. This is useful for logistic regression because the model has enough examples of both popular and non-popular titles.
+
+------------------------------------------------------------------------
+
+## Selecting Variables for the Model
+
+The predictor variables were selected based on findings from the exploratory data analysis and their potential relationship with title popularity.
+
+The following variables were included in the model:
+
+- **available_globally** – indicates whether a title is available worldwide.
+- **content_type** – distinguishes between movies and television shows.
+- **release_year** – represents the year in which the title was released.
+- **report_half** – identifies the reporting period during which viewership was measured.
+
+These variables were chosen because previous analysis suggested that distribution strategy, content format, and release timing may influence audience engagement and overall popularity.
+
+------------------------------------------------------------------------
+
+## Preparing the Modeling Dataset
+
+Before splitting the data, we keep only the variables needed for the model and remove rows with missing values in the selected predictors.
+
+```{r}
+netflix_model_selected <- netflix_model %>%
+  select(
+    popular,
+    available_globally,
+    content_type,
+    release_year,
+    report_half
+  ) %>%
+  drop_na()
+glimpse(netflix_model_selected)
+```
+
+Removing missing values ensures that the model can be trained without errors. In this case, rows with missing release years are removed because release year is one of the predictors used in the model.
+
+Removing rows with missing release years also changes the balance of the data. The "popular" label was based on the median of the full dataset. The removed titles are mostly older titles with low views, so the remaining data now has more popular titles than before. About 66% of these 20,495 titles are popular, compared to 48% in the full dataset.
+
+This affects the results later. Because most titles in this smaller dataset are popular, the model tends to predict "popular" more often. This is why the model finds almost all popular titles (high recall) but misses many non-popular ones (low specificity).
+
+------------------------------------------------------------------------
+
+## Data Split
+
+The dataset is divided into a training set and a testing set. The training set is used to teach the model, while the testing set is used to evaluate how well the model performs on unseen data.
+
+This prevents us from evaluating the model on the same data it learned from.
+
+```{r}
+set.seed(123) 
+netflix_split <- initial_split(
+  netflix_model_selected,
+  prop = 0.75,
+  strata = popular 
+)
+netflix_train <- training(netflix_split)
+netflix_test <- testing(netflix_split)
+```
+
+A 75/25 split is used: 75% of the data is used for training 25% of the data is used for testing
+
+## The argument `strata = popular` keeps the proportion of popular and non-popular titles similar in both the training and testing datasets.
+
+## Checking the split
+
+After splitting the data, we check the distribution of the target variable in both sets.
+
+```{r}
+netflix_train %>%
+  count(popular) %>%
+  mutate(percentage = n / sum(n) * 100)
+
+netflix_test %>%
+  count(popular) %>%
+  mutate(percentage = n / sum(n) * 100)
+```
+
+The proportions should be similar because stratified sampling was used. This makes the model evaluation more reliable.
+
+------------------------------------------------------------------------
+
+## Recipe
+
+A recipe defines the preprocessing steps that should be applied before fitting the model. In this case, the recipe specifies the formula used for logistic regression. The model will try to predict `popular` using global availability, content type, release year, and report half.
+
+```{r}
+netflix_recipe <- recipe(
+  popular ~ available_globally +
+    content_type +
+    release_year +
+    report_half,
+  data = netflix_train )
+```
+
+The recipe helps keep preprocessing and modeling organized. It also makes sure that the same preparation steps are applied consistently during training and testing.
+
+------------------------------------------------------------------------
+
+## Logistic Regression Model Specification
+
+In this step, the logistic regression model is specified. The function `logistic_reg()` tells R that we want to build a logistic regression model. The engine `glm` is used because logistic regression is a type of generalized linear model.
+
+```{r}
+log_model <- logistic_reg() %>%
+  set_engine("glm")
+```
+
+At this stage, the model is only defined. It has not been trained yet.
+
+------------------------------------------------------------------------
+
+## Workflow
+
+A workflow combines the recipe and the model into one object.
+
+```{r}
+log_workflow <- workflow() %>%
+  add_recipe(netflix_recipe) %>%
+  add_model(log_model)
+```
+
+The workflow contains both: - the preprocessing instructions - the logistic regression model.
+
+------------------------------------------------------------------------
+
+## Fitting the Model
+
+The logistic regression model estimates the probability that a title belongs to the popular category based on the selected predictor variables.
+
+The model uses the logit link function to relate the probability of popularity to the explanatory variables. Positive coefficients indicate an increase in the likelihood that a title is classified as popular, while negative coefficients indicate a decrease in that likelihood.
+
+The fitted model provides both predictive capabilities and interpretable estimates of how individual variables influence popularity.
+
+```{r}
+log_fit <- fit(
+  log_workflow,
+  data = netflix_train 
+)
+```
+
+------------------------------------------------------------------------
+
+## Model Coefficients
+
+The model coefficients show how each predictor is related to the probability of a title being classified as popular.
+
+```{r}
+log_fit %>% 
+  extract_fit_parsnip() %>%
+  tidy()
+```
+
+In logistic regression, positive coefficients increase the log-odds of a title being popular and negative cofficients decrease them. In our model, global availability and a more recent release year both have positive coefficients, meaning globally available and newer titles are more likely to be popular. `content_typeShow` has a small negative coefficient, suggesting shows are slightly less likely than movies to exceed the median number of views once the other factors are held constant.
+
+This indicates that a variable increases the log-odds of a title being popular, while negative coefficients indicate that a variable decreases the log-odds. For example, if `available_globallyYes` has a positive coefficient, this suggests that globally available titles are more likely to be popular than titles that are not globally available.
+
+The intercept of −304 looks very large, but it is not a meaningful result. It represents the value when release_year is 0, which is far outside our data range of 2010 to 2025. Only the slope for release_year should be interpreted here.
+
+------------------------------------------------------------------------
+
+## Making Predictions
+
+The trained model is now used to predict the popularity class for titles in the test set.
+
+```{r}
+class_predictions <- predict(
+  log_fit,
+  new_data = netflix_test,
+  type = "class"
+)
+```
+
+This produces predicted classes: - Yes - No We also calculate predicted probabilities.
+
+```{r}
+prob_predictions <- predict(
+  log_fit,
+  new_data = netflix_test,
+  type = "prob" )
+```
+
+Predicted probabilities show how confident the model is that a title belongs to each class.
+
+------------------------------------------------------------------------
+
+## Combining Predictions with Test Data
+
+The predictions are combined with the actual test data so that we can compare predicted popularity with real popularity.
+
+```{r}
+netflix_results <- netflix_test %>%
+  bind_cols(class_predictions) %>%
+  bind_cols(prob_predictions)
+glimpse(netflix_results)
+```
+
+The resulting dataset contains the actual popularity class, the predicted class, and the predicted probabilities.
+
+------------------------------------------------------------------------
+
+## Model Accuracy
+
+Accuracy measures the proportion of observations that were correctly classified by the model. In this analysis, the logistic regression model achieved an accuracy of approximately 66%.
+
+This result indicates that the model correctly classified about two-thirds of Netflix titles as either popular or non-popular. While accuracy provides an overall measure of performance, it does not reveal the types of classification errors made by the model. Therefore, additional evaluation metrics such as the confusion matrix and ROC analysis are also examined.
+
+```{r}
+accuracy(
+  netflix_results,
+  truth = popular,
+  estimate = .pred_class,
+  event_level = "second"
+)
+```
+
+Accuracy is easy to understand because it shows the percentage of titles that were correctly classified as popular or not popular. However, accuracy alone does not show which types of mistakes the model makes, so we also examine the confusion matrix.
+
+------------------------------------------------------------------------
+
+## Confusion Matrix
+
+The confusion matrix provides a detailed breakdown of model predictions by comparing predicted classes with actual classes.
+
+The results show that the model correctly identified a large number of popular titles. However, it also misclassified some non-popular titles as popular and vice versa.
+
+Compared with overall accuracy alone, the confusion matrix offers a clearer understanding of where prediction errors occur and whether the model favors one class over another. In this case, the model appears to identify popular titles more effectively than non-popular titles.
+
+```{r}
+conf_mat(
+  netflix_results,
+  truth = popular,
+  estimate = .pred_class 
+)
+```
+
+The confusion matrix shows: -how many popular titles were correctly predicted as popular -how many non-popular titles were correctly predicted as non-popular -how many popular titles were incorrectly predicted as non-popular -how many non-popular titles were incorrectly predicted as popular This gives a more detailed view of the model's performance than accuracy alone.
+
+------------------------------------------------------------------------
+
+## Additional Evaluation Metrics
+
+While accuracy provides an overall measure of classification performance, it does not fully describe the types of prediction errors made by the model. Therefore, additional evaluation metrics were calculated.
+
+Precision measures the proportion of titles predicted as popular that were actually popular. Recall (Sensitivity) measures the proportion of truly popular titles that were correctly identified by the model. Specificity measures the model's ability to correctly identify non-popular titles. The F1-score combines precision and recall into a single metric and is particularly useful when both false positives and false negatives are important.
+
+By considering multiple evaluation metrics, a more comprehensive assessment of classification performance can be obtained than by relying solely on accuracy.
+
+```{r}
+classification_metrics <- metric_set(
+  accuracy,
+  precision,
+  recall,
+  specificity,
+  f_meas
+)
+
+classification_metrics(
+  netflix_results,
+  truth = popular,
+  estimate = .pred_class,
+  event_level = "second"
+)
+```
+
+The logistic regression model achieved an accuracy of approximately 66%, indicating that about two-thirds of Netflix titles were correctly classified as popular or non-popular.
+
+The precision value of 0.677 suggests that around 68% of titles predicted as popular were actually popular. The recall value of 0.935 indicates that the model successfully identified most of the truly popular titles.
+
+The F1-score of 0.785 demonstrates a reasonable balance between precision and recall. However, the specificity value of 0.130 shows that the model had difficulty correctly identifying non-popular titles. This suggests that the model tends to classify titles as popular more often than non-popular.
+
+Overall, these metrics indicate that the model is effective at identifying popular titles but less effective at distinguishing titles that are not popular.
+
+------------------------------------------------------------------------
+
+## ROC Curve and AUC
+
+The Receiver Operating Characteristic (ROC) curve evaluates model performance across different classification thresholds by comparing the true positive rate with the false positive rate.
+
+The Area Under the Curve (AUC) summarizes the overall discriminative ability of the model. An AUC value closer to 1 indicates excellent separation between classes, whereas a value close to 0.5 suggests performance similar to random guessing.
+
+Because AUC is based on predicted probabilities rather than fixed class labels, it provides a robust measure of classification quality and complements the information provided by accuracy and the confusion matrix.
+
+```{r}
+roc_auc(
+  netflix_results,
+  truth = popular,
+  .pred_Yes,
+  event_level = "second"
+)
+netflix_results %>%
+  roc_curve(
+    truth = popular,
+    .pred_Yes
+  ) %>%
+  autoplot() +
+  labs(
+    title = "ROC Curve for Netflix Popularity Prediction",
+    subtitle = "AUC = 63.9%",
+    x = "1 - Specificity",
+    y = "Sensitivity"
+  ) +
+  theme_minimal()
+```
+
+A higher AUC means that the model is better at distinguishing between popular and non-popular titles.
+
+The ROC curve shows that the model performs better than random guessing, as the curve is above the diagonal reference line. However, the curve is not very far from the diagonal, which matches the AUC value of 0.639. This indicates that the model has only moderate ability to distinguish between popular and non-popular Netflix titles.
+
+------------------------------------------------------------------------
+
+## Interpretation of the Model
+
+The logistic regression model was developed to predict whether a Netflix title would be classified as popular based on global availability, content type, release year, and reporting period.
+
+The evaluation results indicate that the model achieved moderate classification performance. The accuracy of approximately 66% shows that the model correctly classified about two-thirds of titles in the testing dataset. The high recall value (93.5%) indicates that the model was successful at identifying most popular titles. However, the low specificity (13.0%) suggests that the model had difficulty correctly identifying non-popular titles and tended to predict the popular class more frequently.
+
+The model achieved an AUC value of approximately 0.639, indicating that it performs better than random guessing but has limited ability to clearly distinguish between popular and non-popular titles.
+
+Overall, the results suggest that variables such as global availability, content type, release year, and reporting period contain useful information about popularity. However, additional factors that are not available in the dataset likely play an important role in determining audience engagement.
+
+------------------------------------------------------------------------
+
+## Conclusion
+
+This section applied logistic regression to predict whether a Netflix title would be classified as popular based on selected title characteristics. A binary target variable was created using the median number of views, allowing popularity to be modeled as a classification problem.
+
+The model used global availability, content type, release year, and reporting period as predictors. Evaluation results showed an accuracy of approximately 66% and an AUC of 0.639, indicating moderate predictive performance. The model was particularly effective at identifying popular titles, as demonstrated by its high recall value, but was less successful at correctly identifying non-popular titles.
+
+These findings suggest that title characteristics provide useful information for predicting popularity, although they do not fully explain viewing behavior. Popularity is likely influenced by additional factors such as genre, cast, marketing activities, recommendation algorithms, and social trends that are not included in the dataset.
+
+Overall, the logistic regression model serves as a useful baseline classification approach and demonstrates how statistical modeling can be applied to understand popularity patterns within Netflix engagement data.
+
+## Comparing the Two Models
+
+The two models answer different questions on different data, so they complement each other rather than compete. The linear regression explains viewing hours across all 63,900 titles, while the logistic regression classifies titles as popular or not, using only the 20,495 titles that have a recorded release year.
+
+|   | Linear regression | Logistic regression |
+|----|----|----|
+| Outcome | log viewing hours (continuous) | popular vs not, by median views (binary) |
+| Sample | all 63,900 titles | 20,495 titles with a release year |
+| Fit/performance | R^2^ estimates 0.2, out-of-sample R^2^ estimates 0.21 | accuracy 0.662; AUC 0.639 |
+| Strongest predictor | content type (shows + 276% hours) | global availability (+74% odds) |
+| Main weakness | misses the blockbuster right tail | very low specificity (0.13) |
+
+**Do they agree?** On global availability and recency, yes. On content type they look opposite: the linear model says shows earn more *hours*, the logistic model says shows are slightly less likely to top the median in *views*. This isn't a real contradiction: shows are longer, so they pile up hours, but views remove that length advantage. The two models simply measure different outcomes on different samples.
+
+**Interpretability and usefulness.** Both are easy to interpret. The linear model is better for *understanding* what drives engagement; the logistic model is better as a *screening tool* for likely hits — though its low specificity means it can't reliably flag titles that will underperform.
+
+# 4. Summary and Reflection
+
+## Summary of the Project
+
+This project looked at Netflix viewing data from engagement reports published between late 2023 and the first half of 2025. The data covered both movies and shows, and included viewing hours, estimated views, release dates, runtime, and global availability.
+
+The project had four stages.
+
+In the **data cleaning stage**, we loaded both files from GitHub and combined them into one dataset of 63,900 titles. We added a `content_type` variable so we could still tell movies and shows apart after merging. We removed six duplicated rows and changed each variable to the right type (dates, factors, numbers). The messy runtime text ("1H 54M 0S") was turned into a clean `runtime_minutes` number. We kept the 43,405 titles that had no release date instead of deleting them, and marked them with a `missing_release_date` flag. In total we made more than ten new columns, including `release_year`, `release_month`, `release_quarter`, `release_decade`, `report_year`, `report_half`, `hours_category`, `views_category`, and the recency and log variables used later.
+
+In the **exploratory stage**, we used descriptive statistics and more than ten charts to understand the data. We looked at the split between movies and shows, views per title, the top titles, trends over time, global versus regional titles, the changing mix of the catalogue, and the shape of the viewership distribution.
+
+In the **modelling stage**, we built two models to test the patterns the charts had suggested. A linear regression predicted log viewing hours using content type, global availability, release recency, and reporting period. A logistic regression predicted whether a title was "popular" (above the median views) using similar variables.
+
+## Most Important Findings
+
+**Shows do better than movies per title.** Movies are about 57% of the catalogue (36,109 movies versus 27,791 shows), but a typical show gets more views than a typical movie (about 400,000 versus 300,000). The linear model showed this even more strongly: shows get around 276% more viewing hours than movies once other factors are held equal. Content type was the strongest predictor in the whole analysis.
+
+**Global availability matters a lot.** Globally available titles got about 3.5 times the median views of regional titles (700,000 versus 200,000). The regression showed a 73% lift in viewing hours. This fits the idea that Netflix saves worldwide releases for content it expects to do well.
+
+**Netflix is slowly moving towards shows.** The share of shows rose from about 40% in late 2023 to nearly 50% by early 2025. This is a slow but steady shift towards formats that keep subscribers watching over many episodes.
+
+**The platform is hit-driven.** Most titles get very few views, with the majority below 2.5 million. A small number of breakout titles take a large share of total viewing. The clearest example is Squid Game: Season 2, which reached around 200 million total views across the reporting periods and helped drive the platform's growth into 2025.
+
+**Newer content does better.** Titles released in 2020 or later got around 83% more viewing hours than older titles. Shows also held their audience across periods better than movies, which dropped off faster.
+
+**Netflix's hits are global, not just English.** The data has no country or language column, so we cannot directly measure which countries do best. But many non-English titles use a "//" separator showing the original and translated name, like "Squid Game: Season 2 // ... 2". Using this, we can see that the biggest show on the whole platform is Korean, and several other top titles are non-English. This shows how global Netflix's biggest hits have become.
+
+## Main Conclusions
+
+Overall, the analysis tells a consistent story. The things we measured — content type, global availability, and release recency — really do matter for how a title performs. Content type was the strongest driver of viewing hours, and global availability was the strongest driver of popularity by views.
+
+The two models agreed on global availability and recency. On content type they pointed in different directions, but this was helpful rather than confusing. The linear model measured viewing hours, which favour longer shows. The logistic model measured the chance of beating the median in views on a smaller group of titles. So they were simply measuring different things. Seeing where the models agree, and understanding why they differ, gave us more confidence in the results.
+
+At the same time, both models showed how much we could not explain. The linear regression explained only about 20% of the variation in log viewing hours, and the logistic regression reached an AUC of just 0.639 better than chance, but only a little. The rest is probably explained by things not in the data: genre, cast, marketing, the recommendation algorithm, reviews, and word-of-mouth. The data can rank what is likely to do well, but it cannot fully predict which titles become huge hits.
+
+## Difficulties and Limitations
+
+**Missing release dates.** About two-thirds of titles had no release date. We kept and flagged them instead of deleting them, but this caused some compromises. For example, the linear model's "Unknown recency" group is a mixed bucket, not a clean category, so its result must be read carefully.
+
+**Hidden collinearity.** Our first linear model gave an NA coefficient. We found that `missing_release_date` and the "Unknown" level of `release_recency` described the exact same 43,405 titles, so they were perfectly collinear. We removed the extra variable. This did not change the model fit, but it let every coefficient be estimated.
+
+**An unbalanced modelling subset.** The "popular" target was balanced on the full dataset (about 48% popular). But dropping rows with missing release years left a subset that was about 66% popular. So the model was trained on data leaning towards popular titles. This explains its very high recall (93.5%) but very low specificity (13.0%): it was good at finding popular titles but poor at spotting non-popular ones
+
+**Aggregated data.** The reports are half-yearly summaries, not detailed viewing logs, and have no demographic, genre, or cost information. This limits how deep the analysis can go.
+
+**Limited explanatory power.** The most important drivers of viewership are simply not in the data, which is the main limit on both models.
+
+## Reflection
+
+**What worked well.** Combining the two files early and comparing movies and shows side by side worked very well — almost every interesting finding came from that comparison. Using views instead of hours for the per-title comparison was a deliberate choice that avoided unfairly favouring longer shows. Building two models (one to explain, one to predict) let us cross-check our conclusions.
+
+**What was the most difficult part?** The modelling stage, especially working out the NA coefficient in the linear regression. It would have been easy to ignore it. But tracing it back to the perfect overlap between `missing_release_date` and `release_recency` was the hardest piece of reasoning in the project. Handling the large block of missing release dates without deleting it was a close second.
+
+**What was the most interesting part?** Seeing the same conclusion appear from different angles. The charts suggested shows beat movies. The regression then put a number on it (+276% viewing hours). The viewership-tier chart showed shows leading in the medium and high groups. Watching a simple bar-chart hunch turn into a clear, significant coefficient was very satisfying. It was also striking to see how much a single title, Squid Game: Season 2, moved the platform's totals, which showed just how hit-driven streaming is.
+
+**What would we do differently?** We would decide how to handle missing release dates before modelling, instead of finding the problems halfway through. We would also build the derived variables once in a shared setup chunk, instead of rebuilding them in each section, which was repetitive and easy to get wrong.
+
+**What would we improve with more time or resources?** With more data, we would add genre, cast, and marketing information; the missing factors that probably explain most of the variation our models could not. With more time, we would try richer methods like regularized regression or tree-based models (random forests, gradient boosting), which handle the non-linear nature of "what goes viral" better. We would also adjust the logistic regression's threshold to fix its poor specificity instead of using the default 0.5. With more statistical knowledge, we would look at models built for the heavy right tail of viewership, since the blockbuster effect is the part our current models handle worst.
+
+Overall, the project showed how a messy, summarised dataset can still give clear and defensible insights when it is cleaned carefully and looked at from several angles. Just as importantly, it taught us to be honest about the limits of what the data can explain.
